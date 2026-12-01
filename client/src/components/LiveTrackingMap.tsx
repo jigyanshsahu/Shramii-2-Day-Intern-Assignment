@@ -277,7 +277,7 @@ export function LiveTrackingMap({
       >
         <TileLayer
           attribution="&copy; OpenStreetMap &copy; CARTO"
-          url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+          url={`https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${import.meta.env.VITE_CARTO_API_KEY ?? ''}`}
         />
         <MapController agentPos={displayPos} destPos={destPos} followAgent={followAgent} />
         {trail.length > 1 && (
