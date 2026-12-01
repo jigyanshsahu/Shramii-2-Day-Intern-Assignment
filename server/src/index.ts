@@ -1,0 +1,378 @@
+import path from 'node:path';
+import http from 'node:http';
+import dotenv from 'dotenv';
+import express from 'express';
+import cors from 'cors';
+import bcrypt from 'bcryptjs';
+import { Server as SocketIOServer } from 'socket.io';
+import { loadDb, saveDb } from './store.js';
+import { authenticate, requireRole, signToken } from './middleware/auth.js';
+import type { Order, Role, User } from './types.js';
+
+dotenv.config({ path: path.resolve(process.cwd(), '..', '.env') });
+
+const PORT = Number(process.env.PORT) || 4000;
+const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+
+const app = express();
+app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
+app.use(express.json());
+
+const httpServer = http.createServer(app);
+const io = new SocketIOServer(httpServer, {
+  cors: {
+    origin: CLIENT_ORIGIN,
+    methods: ['GET', 'POST', 'PATCH'],
+    credentials: true,
+  },
+});
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// Auth: Signup
+app.post('/api/auth/signup', (req, res) => {
+  const { name, email, password, role } = req.body as {
+    name?: string;
+    email?: string;
+    password?: string;
+    role?: Role;
+  };
+
+  if (!name || !email || !password || !role) {
+    res.status(400).json({ message: 'Name, email, password, and role are required' });
+    return;
+  }
+
+  if (!['ADMIN', 'AGENT', 'CUSTOMER'].includes(role)) {
+    res.status(400).json({ message: 'Invalid role' });
+    return;
+  }
+
+  const db = loadDb();
+  const normalizedEmail = email.trim().toLowerCase();
+  if (db.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    res.status(409).json({ message: 'An account with this email already exists' });
+    return;
+  }
+
+  const newUser: User = {
+    id: `user-${Date.now()}`,
+    name: name.trim(),
+    email: normalizedEmail,
+    passwordHash: bcrypt.hashSync(password, 10),
+    role,
+  };
+
+  db.users.push(newUser);
+  saveDb(db);
+
+  const token = signToken({
+    userId: newUser.id,
+    email: newUser.email,
+    name: newUser.name,
+    role: newUser.role,
+  });
+
+  res.status(201).json({
+    token,
+    user: {
+      id: newUser.id,
+      name: newUser.name,
+      email: newUser.email,
+      role: newUser.role,
+    },
+  });
+});
+
+// Auth: Login
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body as { email?: string; password?: string };
+
+  if (!email || !password) {
+    res.status(400).json({ message: 'Email and password are required' });
+    return;
+  }
+
+  const db = loadDb();
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+
+  if (!user || !bcrypt.compareSync(password, user.passwordHash)) {
+    res.status(401).json({ message: 'Invalid email or password' });
+    return;
+  }
+
+  const token = signToken({
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+  });
+
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    },
+  });
+});
+
+// Auth: Current user
+app.get('/api/auth/me', authenticate, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// Agents list (ADMIN only)
+app.get('/api/agents', authenticate, requireRole('ADMIN'), (_req, res) => {
+  const db = loadDb();
+  const agents = db.users
+    .filter((u) => u.role === 'AGENT')
+    .map(({ id, name, email, role }) => ({ id, name, email, role }));
+  res.json({ agents });
+});
+
+// Orders: List (role-scoped)
+app.get('/api/orders', authenticate, (req, res) => {
+  const db = loadDb();
+  const user = req.user!;
+  let orders: Order[] = db.orders;
+
+  if (user.role === 'CUSTOMER') {
+    orders = db.orders.filter((o) => o.customerId === user.userId);
+  } else if (user.role === 'AGENT') {
+    orders = db.orders.filter((o) => o.agentId === user.userId);
+  }
+
+  res.json({ orders: [...orders].reverse() });
+});
+
+// Orders: Get single order
+app.get('/api/orders/:id', authenticate, (req, res) => {
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+
+  const user = req.user!;
+  if (
+    user.role === 'CUSTOMER' && order.customerId !== user.userId ||
+    user.role === 'AGENT' && order.agentId !== user.userId
+  ) {
+    res.status(403).json({ message: 'Forbidden: you cannot access this order' });
+    return;
+  }
+
+  res.json({ order });
+});
+
+// Orders: Create (CUSTOMER only)
+app.post('/api/orders', authenticate, requireRole('CUSTOMER'), (req, res) => {
+  const { pickupAddress, dropAddress, itemDescription, amount } = req.body as {
+    pickupAddress?: string;
+    dropAddress?: string;
+    itemDescription?: string;
+    amount?: number;
+  };
+
+  if (!pickupAddress || !dropAddress || !itemDescription || !amount || amount <= 0) {
+    res.status(400).json({ message: 'Valid pickup, drop, item description, and amount are required' });
+    return;
+  }
+
+  const db = loadDb();
+  const now = new Date().toISOString();
+  const newOrder: Order = {
+    id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
+    customerId: req.user!.userId,
+    customerName: req.user!.name,
+    agentId: null,
+    agentName: null,
+    pickupAddress: pickupAddress.trim(),
+    dropAddress: dropAddress.trim(),
+    itemDescription: itemDescription.trim(),
+    amount: Number(amount),
+    status: 'CREATED',
+    paymentId: null,
+    currentLocation: { lat: 12.9716, lng: 77.5946, updatedAt: now },
+    destinationLocation: { lat: 12.9352, lng: 77.6245, updatedAt: now },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  db.orders.push(newOrder);
+  saveDb(db);
+  res.status(201).json({ order: newOrder });
+});
+
+// Orders: Mock Razorpay Payment (CUSTOMER only)
+app.post('/api/orders/:id/pay', authenticate, requireRole('CUSTOMER'), (req, res) => {
+  const { simulateFailure } = (req.body || {}) as { simulateFailure?: boolean };
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+  if (order.customerId !== req.user!.userId) {
+    res.status(403).json({ message: 'Forbidden' });
+    return;
+  }
+  if (simulateFailure) {
+    res.status(402).json({ message: 'Razorpay test payment failed (simulated)' });
+    return;
+  }
+
+  order.status = 'PAID';
+  order.paymentId = `pay_rzp_${Date.now()}`;
+  order.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  res.json({ order });
+});
+
+// Orders: Assign Agent (ADMIN only)
+app.patch('/api/orders/:id/assign', authenticate, requireRole('ADMIN'), (req, res) => {
+  const { agentId } = req.body as { agentId?: string };
+  if (!agentId) {
+    res.status(400).json({ message: 'agentId is required' });
+    return;
+  }
+
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+
+  const agent = db.users.find((u) => u.id === agentId && u.role === 'AGENT');
+  if (!agent) {
+    res.status(404).json({ message: 'Agent not found' });
+    return;
+  }
+
+  order.agentId = agent.id;
+  order.agentName = agent.name;
+  order.status = 'ASSIGNED';
+  order.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  io.to(`order:${order.id}`).emit('order:status', {
+    orderId: order.id,
+    status: order.status,
+    agentName: order.agentName,
+  });
+
+  res.json({ order });
+});
+
+// Orders: Mark Delivered (AGENT only)
+app.patch('/api/orders/:id/deliver', authenticate, requireRole('AGENT'), (req, res) => {
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+  if (order.agentId !== req.user!.userId) {
+    res.status(403).json({ message: 'Forbidden: order is not assigned to you' });
+    return;
+  }
+
+  order.status = 'DELIVERED';
+  order.currentLocation = { ...order.destinationLocation, updatedAt: new Date().toISOString() };
+  order.updatedAt = new Date().toISOString();
+  saveDb(db);
+
+  io.to(`order:${order.id}`).emit('order:status', {
+    orderId: order.id,
+    status: order.status,
+  });
+
+  res.json({ order });
+});
+
+// Socket.IO live tracking
+io.on('connection', (socket) => {
+  socket.on('join:order', (orderId: string) => {
+    socket.join(`order:${orderId}`);
+  });
+
+  socket.on('leave:order', (orderId: string) => {
+    socket.leave(`order:${orderId}`);
+  });
+
+  socket.on('agent:location', (payload: { orderId: string; lat: number; lng: number }) => {
+    const db = loadDb();
+    const order = db.orders.find((o) => o.id === payload.orderId);
+    if (!order) return;
+
+    order.currentLocation = {
+      lat: payload.lat,
+      lng: payload.lng,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDb(db);
+
+    io.to(`order:${order.id}`).emit('order:location', {
+      orderId: order.id,
+      ...order.currentLocation,
+    });
+  });
+});
+
+// Push moving location every 3 seconds for ASSIGNED orders
+setInterval(() => {
+  const db = loadDb();
+  let changed = false;
+
+  for (const order of db.orders) {
+    if (order.status !== 'ASSIGNED') continue;
+
+    const dLat = order.destinationLocation.lat - order.currentLocation.lat;
+    const dLng = order.destinationLocation.lng - order.currentLocation.lng;
+    const dist = Math.hypot(dLat, dLng);
+
+    let nextLat = order.currentLocation.lat;
+    let nextLng = order.currentLocation.lng;
+
+    if (dist > 0.0005) {
+      const step = 0.12;
+      nextLat += dLat * step;
+      nextLng += dLng * step;
+    } else {
+      // Slight oscillation around destination if already near
+      nextLat += (Math.random() - 0.5) * 0.0003;
+      nextLng += (Math.random() - 0.5) * 0.0003;
+    }
+
+    order.currentLocation = {
+      lat: Number(nextLat.toFixed(6)),
+      lng: Number(nextLng.toFixed(6)),
+      updatedAt: new Date().toISOString(),
+    };
+    changed = true;
+
+    io.to(`order:${order.id}`).emit('order:location', {
+      orderId: order.id,
+      ...order.currentLocation,
+    });
+  }
+
+  if (changed) {
+    saveDb(db);
+  }
+}, 3000);
+
+httpServer.listen(PORT, () => {
+  console.log(`Shramii mock server running on http://localhost:${PORT}`);
+});
