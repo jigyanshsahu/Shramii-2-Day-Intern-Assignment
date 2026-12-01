@@ -266,7 +266,7 @@ app.patch('/api/orders/:id/assign', authenticate, requireRole('ADMIN'), (req, re
   order.updatedAt = new Date().toISOString();
   saveDb(db);
 
-  io.to(`order:${order.id}`).emit('order:status', {
+  io.emit('order:status', {
     orderId: order.id,
     status: order.status,
     agentName: order.agentName,
@@ -293,7 +293,7 @@ app.patch('/api/orders/:id/deliver', authenticate, requireRole('AGENT'), (req, r
   order.updatedAt = new Date().toISOString();
   saveDb(db);
 
-  io.to(`order:${order.id}`).emit('order:status', {
+  io.emit('order:status', {
     orderId: order.id,
     status: order.status,
   });

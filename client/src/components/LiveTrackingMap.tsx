@@ -16,6 +16,13 @@ function createAgentIcon(bearingDeg: number) {
   });
 }
 
+const pickupIcon = L.divIcon({
+  className: 'shramii-pickup-marker',
+  html: `<div style="width:16px;height:16px;border-radius:9999px;background:#4f46e5;border:3px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.3);"></div>`,
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
+});
+
 const destinationIcon = L.divIcon({
   className: 'shramii-dest-marker',
   html: `<div style="display:flex;flex-direction:column;align-items:center;"><div style="width:22px;height:22px;border-radius:9999px;background:#059669;border:3px solid #ffffff;box-shadow:0 3px 8px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:700;">★</div></div>`,
@@ -289,6 +296,9 @@ export function LiveTrackingMap({
           bearing={bearing}
           updatedAt={targetLocation.updatedAt}
         />
+        <Marker position={mapCenter} icon={pickupIcon}>
+          <Popup>Pickup Location</Popup>
+        </Marker>
         <Marker position={destPos} icon={destinationIcon}>
           <Popup>Drop Destination</Popup>
         </Marker>

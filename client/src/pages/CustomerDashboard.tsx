@@ -16,6 +16,7 @@ import { apiClient } from '../api/client';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveTrackingMap } from '../components/LiveTrackingMap';
+import { useOrderStatusSync } from '../hooks/useOrderStatusSync';
 import type { Order } from '../types';
 
 const createOrderSchema = z.object({
@@ -28,6 +29,7 @@ const createOrderSchema = z.object({
 type CreateOrderValues = z.infer<typeof createOrderSchema>;
 
 export default function CustomerDashboard() {
+  useOrderStatusSync();
   const queryClient = useQueryClient();
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<{

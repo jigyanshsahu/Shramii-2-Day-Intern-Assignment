@@ -5,9 +5,11 @@ import { apiClient } from '../api/client';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
 import { useDebounce } from '../hooks/useDebounce';
+import { useOrderStatusSync } from '../hooks/useOrderStatusSync';
 import type { Order, User } from '../types';
 
 export default function AdminDashboard() {
+  useOrderStatusSync();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
