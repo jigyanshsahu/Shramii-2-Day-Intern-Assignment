@@ -1,18 +1,15 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { io } from 'socket.io-client';
-
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:4000';
+import { createAuthenticatedSocket } from '../api/socket';
+import { useAuthStore } from '../store/authStore';
 
 export function useOrderStatusSync() {
   const queryClient = useQueryClient();
+  const token = useAuthStore((s) => s.token);
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 1000,
-    });
+    if (!token) return;
+    const socket = createAuthenticatedSocket();
 
     socket.on('order:status', () => {
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
@@ -21,5 +18,5 @@ export function useOrderStatusSync() {
     return () => {
       socket.disconnect();
     };
-  }, [queryClient]);
+  }, [queryClient, token]);
 }
