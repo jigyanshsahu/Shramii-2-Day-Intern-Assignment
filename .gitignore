@@ -7,3 +7,5 @@ server/data/db.json
 .DS_Store
 playwright-report/
 test-results/
+*.tsbuildinfo
+*.pdf
