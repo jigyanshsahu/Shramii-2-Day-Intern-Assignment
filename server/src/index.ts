@@ -237,7 +237,113 @@ app.post('/api/orders', authenticate, requireRole('CUSTOMER'), (req, res) => {
   res.status(201).json({ order: newOrder });
 });
 
-// Orders: Mock Razorpay Payment (CUSTOMER only)
+function hasRealStripeKey(): boolean {
+  const key = process.env.STRIPE_SECRET_KEY || '';
+  return key.startsWith('sk_test_') && !key.includes('placeholder') && !key.includes('mock');
+}
+
+// Orders: Create Stripe Checkout Session (or fall back to mock modal in test mode)
+app.post('/api/orders/:id/stripe-session', authenticate, requireRole('CUSTOMER'), async (req, res) => {
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+  if (order.customerId !== req.user!.userId) {
+    res.status(403).json({ message: 'Forbidden' });
+    return;
+  }
+  if (order.status !== 'CREATED') {
+    res.status(400).json({ message: 'Order is already paid' });
+    return;
+  }
+
+  if (!hasRealStripeKey()) {
+    res.json({ mode: 'mock_modal' });
+    return;
+  }
+
+  try {
+    const params = new URLSearchParams({
+      mode: 'payment',
+      success_url: `${CLIENT_ORIGIN}/customer?payment=success&order_id=${order.id}&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${CLIENT_ORIGIN}/customer?payment=cancelled&order_id=${order.id}`,
+      'line_items[0][price_data][currency]': 'inr',
+      'line_items[0][price_data][product_data][name]': `Shramii Delivery ${order.id}`,
+      'line_items[0][price_data][product_data][description]': order.itemDescription,
+      'line_items[0][price_data][unit_amount]': String(Math.round(order.amount * 100)),
+      'line_items[0][quantity]': '1',
+      'metadata[orderId]': order.id,
+    });
+
+    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+
+    const session = (await stripeRes.json()) as { url?: string; error?: { message?: string } };
+    if (!stripeRes.ok || !session.url) {
+      res.status(502).json({ message: session.error?.message || 'Failed to create Stripe session' });
+      return;
+    }
+    res.json({ mode: 'stripe_hosted', url: session.url });
+  } catch {
+    res.status(502).json({ message: 'Failed to reach Stripe API' });
+  }
+});
+
+// Orders: Verify real Stripe Checkout Session on redirect return
+app.post('/api/orders/:id/stripe-verify', authenticate, requireRole('CUSTOMER'), async (req, res) => {
+  const { sessionId } = (req.body || {}) as { sessionId?: string };
+  if (!sessionId || !hasRealStripeKey()) {
+    res.status(400).json({ message: 'Valid Stripe sessionId is required' });
+    return;
+  }
+
+  const db = loadDb();
+  const order = db.orders.find((o) => o.id === req.params.id);
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+  if (order.customerId !== req.user!.userId) {
+    res.status(403).json({ message: 'Forbidden' });
+    return;
+  }
+
+  try {
+    const stripeRes = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+      { headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` } }
+    );
+    const session = (await stripeRes.json()) as {
+      payment_status?: string;
+      payment_intent?: string;
+      metadata?: { orderId?: string };
+    };
+
+    if (!stripeRes.ok || session.payment_status !== 'paid' || session.metadata?.orderId !== order.id) {
+      res.status(402).json({ message: 'Stripe payment could not be verified' });
+      return;
+    }
+
+    order.status = 'PAID';
+    order.paymentId = session.payment_intent || sessionId;
+    order.updatedAt = new Date().toISOString();
+    saveDb(db);
+    res.json({ order });
+  } catch {
+    res.status(502).json({ message: 'Failed to verify Stripe session' });
+  }
+});
+
+// Orders: Stripe Test Mode Payment Simulation (CUSTOMER only)
 app.post('/api/orders/:id/pay', authenticate, requireRole('CUSTOMER'), (req, res) => {
   const { simulateFailure } = (req.body || {}) as { simulateFailure?: boolean };
   const db = loadDb();
@@ -251,13 +357,17 @@ app.post('/api/orders/:id/pay', authenticate, requireRole('CUSTOMER'), (req, res
     res.status(403).json({ message: 'Forbidden' });
     return;
   }
+  if (order.status !== 'CREATED') {
+    res.status(400).json({ message: 'Order is already paid' });
+    return;
+  }
   if (simulateFailure) {
-    res.status(402).json({ message: 'Razorpay test payment failed (simulated)' });
+    res.status(402).json({ message: 'Stripe test card declined (card_declined)' });
     return;
   }
 
   order.status = 'PAID';
-  order.paymentId = `pay_rzp_${Date.now()}`;
+  order.paymentId = `pi_stripe_test_${Date.now()}`;
   order.updatedAt = new Date().toISOString();
   saveDb(db);
 
