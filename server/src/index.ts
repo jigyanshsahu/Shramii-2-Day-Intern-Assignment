@@ -9,22 +9,31 @@ import { authenticate, requireRole, signToken, verifyToken, type AuthPayload } f
 import type { Order, Role, User } from './types.js';
 
 const PORT = Number(process.env.PORT) || 4000;
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const CLIENT_ORIGIN = allowedOrigins[0] || 'http://localhost:5173';
+const corsOrigin = allowedOrigins.length <= 1 ? CLIENT_ORIGIN : allowedOrigins;
 
 const app = express();
-app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
+app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json());
 
 const httpServer = http.createServer(app);
 const io = new SocketIOServer(httpServer, {
   cors: {
-    origin: CLIENT_ORIGIN,
+    origin: corsOrigin,
     methods: ['GET', 'POST', 'PATCH'],
     credentials: true,
   },
 });
 
-// Health check
+// Root & health check
+app.get('/', (_req, res) => {
+  res.json({ service: 'shramii-mock-server', status: 'ok', health: '/api/health' });
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
