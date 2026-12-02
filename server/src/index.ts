@@ -1,15 +1,12 @@
-import path from 'node:path';
+import './env.js';
 import http from 'node:http';
-import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import { Server as SocketIOServer } from 'socket.io';
 import { loadDb, saveDb } from './store.js';
-import { authenticate, requireRole, signToken } from './middleware/auth.js';
+import { authenticate, requireRole, signToken, verifyToken, type AuthPayload } from './middleware/auth.js';
 import type { Order, Role, User } from './types.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '..', '.env') });
 
 const PORT = Number(process.env.PORT) || 4000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -46,8 +43,8 @@ app.post('/api/auth/signup', (req, res) => {
     return;
   }
 
-  if (!['ADMIN', 'AGENT', 'CUSTOMER'].includes(role)) {
-    res.status(400).json({ message: 'Invalid role' });
+  if (!['AGENT', 'CUSTOMER'].includes(role)) {
+    res.status(400).json({ message: 'Public signup is restricted to CUSTOMER or AGENT roles' });
     return;
   }
 
@@ -152,6 +149,12 @@ app.get('/api/orders', authenticate, (req, res) => {
   res.json({ orders: [...orders].reverse() });
 });
 
+function canAccessOrder(user: AuthPayload, order: Order): boolean {
+  if (user.role === 'ADMIN') return true;
+  if (user.role === 'CUSTOMER') return order.customerId === user.userId;
+  return order.agentId === user.userId;
+}
+
 // Orders: Get single order
 app.get('/api/orders/:id', authenticate, (req, res) => {
   const db = loadDb();
@@ -161,11 +164,7 @@ app.get('/api/orders/:id', authenticate, (req, res) => {
     return;
   }
 
-  const user = req.user!;
-  if (
-    user.role === 'CUSTOMER' && order.customerId !== user.userId ||
-    user.role === 'AGENT' && order.agentId !== user.userId
-  ) {
+  if (!canAccessOrder(req.user!, order)) {
     res.status(403).json({ message: 'Forbidden: you cannot access this order' });
     return;
   }
@@ -253,6 +252,10 @@ app.patch('/api/orders/:id/assign', authenticate, requireRole('ADMIN'), (req, re
     res.status(404).json({ message: 'Order not found' });
     return;
   }
+  if (order.status !== 'PAID') {
+    res.status(400).json({ message: 'Only PAID orders can be assigned to an agent' });
+    return;
+  }
 
   const agent = db.users.find((u) => u.id === agentId && u.role === 'AGENT');
   if (!agent) {
@@ -301,9 +304,29 @@ app.patch('/api/orders/:id/deliver', authenticate, requireRole('AGENT'), (req, r
   res.json({ order });
 });
 
+// Socket.IO JWT authentication
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (typeof token !== 'string' || !token) {
+    next(new Error('Unauthorized'));
+    return;
+  }
+  try {
+    socket.data.user = verifyToken(token);
+    next();
+  } catch {
+    next(new Error('Unauthorized'));
+  }
+});
+
 // Socket.IO live tracking
 io.on('connection', (socket) => {
+  const user = socket.data.user as AuthPayload;
+
   socket.on('join:order', (orderId: string) => {
+    const db = loadDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order || !canAccessOrder(user, order)) return;
     socket.join(`order:${orderId}`);
   });
 
@@ -312,9 +335,17 @@ io.on('connection', (socket) => {
   });
 
   socket.on('agent:location', (payload: { orderId: string; lat: number; lng: number }) => {
+    if (
+      user.role !== 'AGENT' ||
+      typeof payload?.lat !== 'number' ||
+      typeof payload?.lng !== 'number'
+    ) {
+      return;
+    }
+
     const db = loadDb();
     const order = db.orders.find((o) => o.id === payload.orderId);
-    if (!order) return;
+    if (!order || order.agentId !== user.userId || order.status !== 'ASSIGNED') return;
 
     order.currentLocation = {
       lat: payload.lat,

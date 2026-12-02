@@ -23,6 +23,10 @@ export function signToken(payload: AuthPayload): string {
   return jwt.sign(payload, JWT_SECRET, { expiresIn: '24h' });
 }
 
+export function verifyToken(token: string): AuthPayload {
+  return jwt.verify(token, JWT_SECRET) as AuthPayload;
+}
+
 export function authenticate(req: Request, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
@@ -32,8 +36,7 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
 
   const token = header.slice('Bearer '.length).trim();
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as AuthPayload;
-    req.user = decoded;
+    req.user = verifyToken(token);
     next();
   } catch {
     res.status(401).json({ message: 'Token expired or invalid' });
