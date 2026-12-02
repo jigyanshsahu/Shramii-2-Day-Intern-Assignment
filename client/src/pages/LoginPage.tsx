@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { PackageCheck, Loader2, AlertCircle } from 'lucide-react';
 import axios from 'axios';
 import { apiClient } from '../api/client';
@@ -18,7 +18,7 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 
 export default function LoginPage() {
   const navigate = useNavigate();
-  const setAuth = useAuthStore((s) => s.setAuth);
+  const { token, user, setAuth } = useAuthStore();
   const [serverError, setServerError] = useState<string | null>(null);
 
   const {
@@ -29,6 +29,10 @@ export default function LoginPage() {
   } = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
   });
+
+  if (token && user) {
+    return <Navigate to={getDashboardPathForRole(user.role)} replace />;
+  }
 
   const onSubmit = async (values: LoginFormValues) => {
     setServerError(null);

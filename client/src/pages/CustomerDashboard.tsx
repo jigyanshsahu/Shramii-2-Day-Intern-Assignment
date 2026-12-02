@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import axios from 'axios';
 import {
   CreditCard,
   Loader2,
@@ -28,10 +29,86 @@ const createOrderSchema = z.object({
 
 type CreateOrderValues = z.infer<typeof createOrderSchema>;
 
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    return (err.response?.data as { message?: string } | undefined)?.message || fallback;
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+const OrderCard = memo(function OrderCard({
+  order,
+  isPayingThisOrder,
+  isAnyPaymentPending,
+  onPay,
+  onTrack,
+}: {
+  order: Order;
+  isPayingThisOrder: boolean;
+  isAnyPaymentPending: boolean;
+  onPay: (orderId: string, simulateFailure: boolean) => void;
+  onTrack: (orderId: string) => void;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-slate-300 transition-colors">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2.5">
+          <span className="font-semibold text-sm text-slate-900">{order.id}</span>
+          <StatusBadge status={order.status} />
+          <span className="text-sm font-semibold text-slate-800">₹{order.amount}</span>
+        </div>
+        <p className="text-sm text-slate-700">{order.itemDescription}</p>
+        <p className="text-xs text-slate-500">
+          {order.pickupAddress} → {order.dropAddress}
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {order.status === 'CREATED' && (
+          <>
+            <button
+              type="button"
+              disabled={isAnyPaymentPending}
+              onClick={() => onPay(order.id, false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+            >
+              {isPayingThisOrder ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CreditCard className="h-3.5 w-3.5" />
+              )}
+              <span>{isPayingThisOrder ? 'Processing...' : `Pay ₹${order.amount} (Razorpay Test)`}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isAnyPaymentPending}
+              onClick={() => onPay(order.id, true)}
+              className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 text-xs font-medium hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+            >
+              Simulate Fail
+            </button>
+          </>
+        )}
+
+        {order.status === 'ASSIGNED' && (
+          <button
+            type="button"
+            onClick={() => onTrack(order.id)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer"
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            <span>Track Live</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
 export default function CustomerDashboard() {
   useOrderStatusSync();
   const queryClient = useQueryClient();
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -49,6 +126,11 @@ export default function CustomerDashboard() {
       return data.orders;
     },
   });
+
+  const selectedOrder = useMemo(
+    () => orders.find((o) => o.id === selectedOrderId) ?? null,
+    [orders, selectedOrderId]
+  );
 
   const {
     register,
@@ -91,10 +173,10 @@ export default function CustomerDashboard() {
       });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
     },
-    onError: () => {
+    onError: (err) => {
       setPaymentFeedback({
         type: 'error',
-        message: 'Razorpay test payment failed. Please retry.',
+        message: getErrorMessage(err, 'Razorpay test payment failed. Please retry.'),
       });
     },
   });
@@ -102,12 +184,18 @@ export default function CustomerDashboard() {
   return (
     <Layout title="Customer Dashboard">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Create Order Form */}
         <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm h-fit">
           <div className="flex items-center gap-2 mb-4">
             <Plus className="h-5 w-5 text-indigo-600" />
             <h2 className="text-base font-semibold text-slate-900">Place New Order</h2>
           </div>
+
+          {createOrderMutation.isError && (
+            <div className="mb-3 p-3 rounded-lg bg-red-50 border border-red-200 flex items-center gap-2 text-xs text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{getErrorMessage(createOrderMutation.error, 'Failed to create order.')}</span>
+            </div>
+          )}
 
           <form
             onSubmit={handleSubmit((v) => createOrderMutation.mutate(v))}
@@ -173,10 +261,10 @@ export default function CustomerDashboard() {
           </form>
         </section>
 
-        {/* Orders List + Live Map */}
         <section className="lg:col-span-2 space-y-6">
           {paymentFeedback && (
             <div
+              role="status"
               className={`p-3 rounded-xl border flex items-center justify-between text-sm ${
                 paymentFeedback.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -214,7 +302,7 @@ export default function CustomerDashboard() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedOrder(null)}
+                  onClick={() => setSelectedOrderId(null)}
                   className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
                   Close Map
@@ -224,6 +312,8 @@ export default function CustomerDashboard() {
                 orderId={selectedOrder.id}
                 initialLocation={selectedOrder.currentLocation}
                 destinationLocation={selectedOrder.destinationLocation}
+                agentName={selectedOrder.agentName}
+                isDelivered={selectedOrder.status === 'DELIVERED'}
               />
             </div>
           )}
@@ -241,7 +331,7 @@ export default function CustomerDashboard() {
             {isError && (
               <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center gap-2">
                 <AlertCircle className="h-4 w-4" />
-                <span>{(error as Error)?.message || 'Failed to load orders'}</span>
+                <span>{getErrorMessage(error, 'Failed to load orders')}</span>
               </div>
             )}
 
@@ -253,61 +343,19 @@ export default function CustomerDashboard() {
 
             <div className="space-y-3">
               {orders.map((order) => (
-                <div
+                <OrderCard
                   key={order.id}
-                  className="rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-slate-300 transition-colors"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-semibold text-sm text-slate-900">{order.id}</span>
-                      <StatusBadge status={order.status} />
-                      <span className="text-sm font-semibold text-slate-800">₹{order.amount}</span>
-                    </div>
-                    <p className="text-sm text-slate-700">{order.itemDescription}</p>
-                    <p className="text-xs text-slate-500">
-                      {order.pickupAddress} → {order.dropAddress}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {order.status === 'CREATED' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={payOrderMutation.isPending}
-                          onClick={() =>
-                            payOrderMutation.mutate({ orderId: order.id, simulateFailure: false })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-                        >
-                          <CreditCard className="h-3.5 w-3.5" />
-                          <span>Pay ₹{order.amount} (Razorpay Test)</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={payOrderMutation.isPending}
-                          onClick={() =>
-                            payOrderMutation.mutate({ orderId: order.id, simulateFailure: true })
-                          }
-                          className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 text-xs font-medium hover:bg-red-50 cursor-pointer"
-                        >
-                          Simulate Fail
-                        </button>
-                      </>
-                    )}
-
-                    {order.status === 'ASSIGNED' && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedOrder(order)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer"
-                      >
-                        <MapPin className="h-3.5 w-3.5" />
-                        <span>Track Live</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+                  order={order}
+                  isPayingThisOrder={
+                    payOrderMutation.isPending &&
+                    payOrderMutation.variables?.orderId === order.id
+                  }
+                  isAnyPaymentPending={payOrderMutation.isPending}
+                  onPay={(orderId, simulateFailure) =>
+                    payOrderMutation.mutate({ orderId, simulateFailure })
+                  }
+                  onTrack={setSelectedOrderId}
+                />
               ))}
             </div>
           </div>

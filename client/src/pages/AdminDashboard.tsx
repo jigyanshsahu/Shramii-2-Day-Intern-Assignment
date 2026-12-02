@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Search, UserCheck, AlertCircle } from 'lucide-react';
+import axios from 'axios';
 import { apiClient } from '../api/client';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
@@ -27,7 +28,7 @@ export default function AdminDashboard() {
     },
   });
 
-  const { data: agents = [] } = useQuery<User[]>({
+  const { data: agents = [], isError: agentsError } = useQuery<User[]>({
     queryKey: ['agents'],
     queryFn: async () => {
       const { data } = await apiClient.get<{ agents: User[] }>('/agents');
@@ -59,6 +60,13 @@ export default function AdminDashboard() {
     );
   }, [orders, debouncedSearch]);
 
+  const assignErrorMessage = assignMutation.isError
+    ? axios.isAxiosError(assignMutation.error)
+      ? (assignMutation.error.response?.data as { message?: string } | undefined)?.message ||
+        'Failed to assign agent.'
+      : 'Failed to assign agent.'
+    : null;
+
   return (
     <Layout title="Admin Dashboard">
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-5">
@@ -82,17 +90,20 @@ export default function AdminDashboard() {
           </div>
         </div>
 
+        {(ordersError || agentsError || assignErrorMessage) && (
+          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>
+              {assignErrorMessage ||
+                (agentsError ? 'Failed to load agents list.' : 'Failed to load orders.')}
+            </span>
+          </div>
+        )}
+
         {ordersLoading && (
           <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>Loading orders...</span>
-          </div>
-        )}
-
-        {ordersError && (
-          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center gap-2">
-            <AlertCircle className="h-4 w-4" />
-            <span>Failed to load orders.</span>
           </div>
         )}
 
@@ -112,6 +123,9 @@ export default function AdminDashboard() {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredOrders.map((order) => {
                   const chosenAgentId = selectedAgents[order.id] || agents[0]?.id || '';
+                  const isAssigningThis =
+                    assignMutation.isPending && assignMutation.variables?.orderId === order.id;
+
                   return (
                     <tr key={order.id} className="hover:bg-slate-50/70">
                       <td className="py-3.5 pr-4 font-semibold text-slate-900">
@@ -129,9 +143,10 @@ export default function AdminDashboard() {
                         {order.agentName || <span className="text-slate-400">Unassigned</span>}
                       </td>
                       <td className="py-3.5">
-                        {order.status === 'PAID' || order.status === 'CREATED' ? (
+                        {order.status === 'PAID' ? (
                           <div className="flex items-center gap-2">
                             <select
+                              aria-label={`Select agent for ${order.id}`}
                               value={chosenAgentId}
                               onChange={(e) =>
                                 setSelectedAgents((prev) => ({
@@ -158,12 +173,18 @@ export default function AdminDashboard() {
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
                             >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              <span>Assign</span>
+                              {isAssigningThis ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <UserCheck className="h-3.5 w-3.5" />
+                              )}
+                              <span>{isAssigningThis ? 'Assigning...' : 'Assign'}</span>
                             </button>
                           </div>
                         ) : (
-                          <span className="text-xs text-slate-400">—</span>
+                          <span className="text-xs text-slate-400">
+                            {order.status === 'CREATED' ? 'Awaiting payment' : '—'}
+                          </span>
                         )}
                       </td>
                     </tr>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { PackageCheck, Loader2, AlertCircle } from 'lucide-react';
 import axios from 'axios';
 import { apiClient } from '../api/client';
@@ -13,14 +13,14 @@ const signupSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: z.string().email('Please enter a valid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
-  role: z.enum(['CUSTOMER', 'AGENT', 'ADMIN']),
+  role: z.enum(['CUSTOMER', 'AGENT']),
 });
 
 type SignupFormValues = z.infer<typeof signupSchema>;
 
 export default function SignupPage() {
   const navigate = useNavigate();
-  const setAuth = useAuthStore((s) => s.setAuth);
+  const { token, user, setAuth } = useAuthStore();
   const [serverError, setServerError] = useState<string | null>(null);
 
   const {
@@ -31,6 +31,10 @@ export default function SignupPage() {
     resolver: zodResolver(signupSchema),
     defaultValues: { role: 'CUSTOMER' },
   });
+
+  if (token && user) {
+    return <Navigate to={getDashboardPathForRole(user.role)} replace />;
+  }
 
   const onSubmit = async (values: SignupFormValues) => {
     setServerError(null);
@@ -126,7 +130,6 @@ export default function SignupPage() {
               >
                 <option value="CUSTOMER">Customer (Place &amp; track orders)</option>
                 <option value="AGENT">Delivery Agent (Deliver &amp; share GPS)</option>
-                <option value="ADMIN">Admin (Manage &amp; assign orders)</option>
               </select>
             </div>
 
