@@ -27,6 +27,7 @@ export interface Order {
   amount: number;
   status: OrderStatus;
   paymentId: string | null;
+  pickupLocation?: Coordinates;
   currentLocation: Coordinates;
   destinationLocation: Coordinates;
   createdAt: string;

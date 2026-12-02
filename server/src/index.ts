@@ -172,14 +172,32 @@ app.get('/api/orders/:id', authenticate, (req, res) => {
   res.json({ order });
 });
 
+function isValidLatLng(coord: unknown): coord is { lat: number; lng: number } {
+  if (!coord || typeof coord !== 'object') return false;
+  const c = coord as { lat?: unknown; lng?: unknown };
+  return (
+    typeof c.lat === 'number' &&
+    typeof c.lng === 'number' &&
+    Number.isFinite(c.lat) &&
+    Number.isFinite(c.lng) &&
+    c.lat >= -90 &&
+    c.lat <= 90 &&
+    c.lng >= -180 &&
+    c.lng <= 180
+  );
+}
+
 // Orders: Create (CUSTOMER only)
 app.post('/api/orders', authenticate, requireRole('CUSTOMER'), (req, res) => {
-  const { pickupAddress, dropAddress, itemDescription, amount } = req.body as {
-    pickupAddress?: string;
-    dropAddress?: string;
-    itemDescription?: string;
-    amount?: number;
-  };
+  const { pickupAddress, dropAddress, itemDescription, amount, pickupLocation, dropLocation } =
+    req.body as {
+      pickupAddress?: string;
+      dropAddress?: string;
+      itemDescription?: string;
+      amount?: number;
+      pickupLocation?: { lat: number; lng: number };
+      dropLocation?: { lat: number; lng: number };
+    };
 
   if (!pickupAddress || !dropAddress || !itemDescription || !amount || amount <= 0) {
     res.status(400).json({ message: 'Valid pickup, drop, item description, and amount are required' });
@@ -188,6 +206,13 @@ app.post('/api/orders', authenticate, requireRole('CUSTOMER'), (req, res) => {
 
   const db = loadDb();
   const now = new Date().toISOString();
+  const pickupCoords = isValidLatLng(pickupLocation)
+    ? { lat: Number(pickupLocation.lat.toFixed(6)), lng: Number(pickupLocation.lng.toFixed(6)), updatedAt: now }
+    : { lat: 12.9716, lng: 77.5946, updatedAt: now };
+  const dropCoords = isValidLatLng(dropLocation)
+    ? { lat: Number(dropLocation.lat.toFixed(6)), lng: Number(dropLocation.lng.toFixed(6)), updatedAt: now }
+    : { lat: 12.9352, lng: 77.6245, updatedAt: now };
+
   const newOrder: Order = {
     id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
     customerId: req.user!.userId,
@@ -200,8 +225,9 @@ app.post('/api/orders', authenticate, requireRole('CUSTOMER'), (req, res) => {
     amount: Number(amount),
     status: 'CREATED',
     paymentId: null,
-    currentLocation: { lat: 12.9716, lng: 77.5946, updatedAt: now },
-    destinationLocation: { lat: 12.9352, lng: 77.6245, updatedAt: now },
+    pickupLocation: pickupCoords,
+    currentLocation: pickupCoords,
+    destinationLocation: dropCoords,
     createdAt: now,
     updatedAt: now,
   };

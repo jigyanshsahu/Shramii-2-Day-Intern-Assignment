@@ -237,6 +237,7 @@ const RiderFooterCard = memo(function RiderFooterCard({
 
 interface LiveTrackingMapProps {
   orderId: string;
+  pickupLocation?: Coordinates;
   initialLocation: Coordinates;
   destinationLocation: Coordinates;
   agentName?: string | null;
@@ -245,6 +246,7 @@ interface LiveTrackingMapProps {
 
 export function LiveTrackingMap({
   orderId,
+  pickupLocation,
   initialLocation,
   destinationLocation,
   agentName,
@@ -292,6 +294,14 @@ export function LiveTrackingMap({
   const agentPos = useMemo<[number, number]>(
     () => [targetLocation.lat, targetLocation.lng],
     [targetLocation.lat, targetLocation.lng]
+  );
+
+  const pickupPos = useMemo<[number, number]>(
+    () => [
+      pickupLocation?.lat ?? initialLocation.lat,
+      pickupLocation?.lng ?? initialLocation.lng,
+    ],
+    [pickupLocation?.lat, pickupLocation?.lng, initialLocation.lat, initialLocation.lng]
   );
 
   const destPos = useMemo<[number, number]>(
@@ -345,7 +355,7 @@ export function LiveTrackingMap({
           lng={targetLocation.lng}
           updatedAt={targetLocation.updatedAt}
         />
-        <Marker position={mapCenter} icon={pickupIcon}>
+        <Marker position={pickupPos} icon={pickupIcon}>
           <Popup>Pickup Location</Popup>
         </Marker>
         <Marker position={destPos} icon={destinationIcon}>

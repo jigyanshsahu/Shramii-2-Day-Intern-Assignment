@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -17,6 +17,11 @@ import { apiClient } from '../api/client';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
 import { LiveTrackingMap } from '../components/LiveTrackingMap';
+import {
+  LocationPickerMap,
+  reverseGeocode,
+  type LatLngPoint,
+} from '../components/LocationPickerMap';
 import { useOrderStatusSync } from '../hooks/useOrderStatusSync';
 import type { Order } from '../types';
 
@@ -109,6 +114,9 @@ export default function CustomerDashboard() {
   useOrderStatusSync();
   const queryClient = useQueryClient();
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [showMapPicker, setShowMapPicker] = useState(false);
+  const [pickupCoords, setPickupCoords] = useState<LatLngPoint | null>(null);
+  const [dropCoords, setDropCoords] = useState<LatLngPoint | null>(null);
   const [paymentFeedback, setPaymentFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -136,19 +144,44 @@ export default function CustomerDashboard() {
     register,
     handleSubmit,
     reset,
+    setValue,
     formState: { errors },
   } = useForm<CreateOrderValues>({
     resolver: zodResolver(createOrderSchema),
     defaultValues: { amount: 299 },
   });
 
+  const handleMapPick = useCallback(
+    async (type: 'pickup' | 'drop', point: LatLngPoint) => {
+      const field = type === 'pickup' ? 'pickupAddress' : 'dropAddress';
+      if (type === 'pickup') {
+        setPickupCoords(point);
+      } else {
+        setDropCoords(point);
+      }
+      setValue(field, `${point.lat.toFixed(4)}, ${point.lng.toFixed(4)}`, {
+        shouldValidate: true,
+      });
+      const label = await reverseGeocode(point.lat, point.lng);
+      setValue(field, label, { shouldValidate: true });
+    },
+    [setValue]
+  );
+
   const createOrderMutation = useMutation({
     mutationFn: async (values: CreateOrderValues) => {
-      const { data } = await apiClient.post<{ order: Order }>('/orders', values);
+      const { data } = await apiClient.post<{ order: Order }>('/orders', {
+        ...values,
+        pickupLocation: pickupCoords ?? undefined,
+        dropLocation: dropCoords ?? undefined,
+      });
       return data.order;
     },
     onSuccess: () => {
       reset({ pickupAddress: '', dropAddress: '', itemDescription: '', amount: 299 });
+      setPickupCoords(null);
+      setDropCoords(null);
+      setShowMapPicker(false);
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
     },
   });
@@ -185,10 +218,36 @@ export default function CustomerDashboard() {
     <Layout title="Customer Dashboard">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm h-fit">
-          <div className="flex items-center gap-2 mb-4">
-            <Plus className="h-5 w-5 text-indigo-600" />
-            <h2 className="text-base font-semibold text-slate-900">Place New Order</h2>
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2">
+              <Plus className="h-5 w-5 text-indigo-600" />
+              <h2 className="text-base font-semibold text-slate-900">Place New Order</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMapPicker((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                showMapPicker
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              <span>{showMapPicker ? 'Hide Map' : 'Pick on Map'}</span>
+            </button>
           </div>
+
+          {showMapPicker && (
+            <div className="mb-4">
+              <LocationPickerMap
+                pickup={pickupCoords}
+                drop={dropCoords}
+                onChange={(type, point) => {
+                  void handleMapPick(type, point);
+                }}
+              />
+            </div>
+          )}
 
           {createOrderMutation.isError && (
             <div className="mb-3 p-3 rounded-lg bg-red-50 border border-red-200 flex items-center gap-2 text-xs text-red-700">
@@ -209,6 +268,11 @@ export default function CustomerDashboard() {
                 placeholder="Indiranagar 100ft Rd, Bengaluru"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
               />
+              {pickupCoords && (
+                <p className="mt-1 text-[11px] text-indigo-600">
+                  Pinned: {pickupCoords.lat.toFixed(4)}, {pickupCoords.lng.toFixed(4)}
+                </p>
+              )}
               {errors.pickupAddress && (
                 <p className="mt-1 text-xs text-red-600">{errors.pickupAddress.message}</p>
               )}
@@ -221,6 +285,11 @@ export default function CustomerDashboard() {
                 placeholder="Koramangala 4th Block, Bengaluru"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
               />
+              {dropCoords && (
+                <p className="mt-1 text-[11px] text-emerald-600">
+                  Pinned: {dropCoords.lat.toFixed(4)}, {dropCoords.lng.toFixed(4)}
+                </p>
+              )}
               {errors.dropAddress && (
                 <p className="mt-1 text-xs text-red-600">{errors.dropAddress.message}</p>
               )}
@@ -310,6 +379,7 @@ export default function CustomerDashboard() {
               </div>
               <LiveTrackingMap
                 orderId={selectedOrder.id}
+                pickupLocation={selectedOrder.pickupLocation}
                 initialLocation={selectedOrder.currentLocation}
                 destinationLocation={selectedOrder.destinationLocation}
                 agentName={selectedOrder.agentName}
