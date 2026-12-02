@@ -1,5 +1,6 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -22,6 +23,7 @@ import {
   reverseGeocode,
   type LatLngPoint,
 } from '../components/LocationPickerMap';
+import { StripeCheckoutModal } from '../components/StripeCheckoutModal';
 import { useOrderStatusSync } from '../hooks/useOrderStatusSync';
 import type { Order } from '../types';
 
@@ -45,13 +47,15 @@ const OrderCard = memo(function OrderCard({
   order,
   isPayingThisOrder,
   isAnyPaymentPending,
-  onPay,
+  onOpenStripe,
+  onSimulateFail,
   onTrack,
 }: {
   order: Order;
   isPayingThisOrder: boolean;
   isAnyPaymentPending: boolean;
-  onPay: (orderId: string, simulateFailure: boolean) => void;
+  onOpenStripe: (order: Order) => void;
+  onSimulateFail: (orderId: string) => void;
   onTrack: (orderId: string) => void;
 }) {
   return (
@@ -74,20 +78,20 @@ const OrderCard = memo(function OrderCard({
             <button
               type="button"
               disabled={isAnyPaymentPending}
-              onClick={() => onPay(order.id, false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              onClick={() => onOpenStripe(order)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
             >
               {isPayingThisOrder ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <CreditCard className="h-3.5 w-3.5" />
               )}
-              <span>{isPayingThisOrder ? 'Processing...' : `Pay ₹${order.amount} (Razorpay Test)`}</span>
+              <span>{isPayingThisOrder ? 'Processing...' : `Pay ₹${order.amount} (Stripe Test)`}</span>
             </button>
             <button
               type="button"
               disabled={isAnyPaymentPending}
-              onClick={() => onPay(order.id, true)}
+              onClick={() => onSimulateFail(order.id)}
               className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 text-xs font-medium hover:bg-red-50 disabled:opacity-60 cursor-pointer"
             >
               Simulate Fail
@@ -113,7 +117,10 @@ const OrderCard = memo(function OrderCard({
 export default function CustomerDashboard() {
   useOrderStatusSync();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [checkoutOrder, setCheckoutOrder] = useState<Order | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [showMapPicker, setShowMapPicker] = useState(false);
   const [pickupCoords, setPickupCoords] = useState<LatLngPoint | null>(null);
   const [dropCoords, setDropCoords] = useState<LatLngPoint | null>(null);
@@ -121,6 +128,38 @@ export default function CustomerDashboard() {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    const paymentStatus = searchParams.get('payment');
+    const orderId = searchParams.get('order_id');
+    const sessionId = searchParams.get('session_id');
+    if (!paymentStatus || !orderId) return;
+
+    if (paymentStatus === 'cancelled') {
+      setPaymentFeedback({ type: 'error', message: `Stripe checkout cancelled for ${orderId}.` });
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
+    if (paymentStatus === 'success' && sessionId) {
+      apiClient
+        .post<{ order: Order }>(`/orders/${orderId}/stripe-verify`, { sessionId })
+        .then(({ data }) => {
+          setPaymentFeedback({
+            type: 'success',
+            message: `Stripe payment ${data.order.paymentId} succeeded for ${data.order.id}!`,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['orders'] });
+        })
+        .catch((err) => {
+          setPaymentFeedback({
+            type: 'error',
+            message: getErrorMessage(err, 'Failed to verify Stripe checkout session.'),
+          });
+        })
+        .finally(() => setSearchParams({}, { replace: true }));
+    }
+  }, [searchParams, setSearchParams, queryClient]);
 
   const {
     data: orders = [],
@@ -200,19 +239,50 @@ export default function CustomerDashboard() {
       return data.order;
     },
     onSuccess: (order) => {
+      setCheckoutOrder(null);
+      setCheckoutError(null);
       setPaymentFeedback({
         type: 'success',
-        message: `Payment ${order.paymentId} succeeded for ${order.id}!`,
+        message: `Stripe payment ${order.paymentId} succeeded for ${order.id}!`,
       });
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
     },
     onError: (err) => {
+      const message = getErrorMessage(err, 'Stripe test card declined. Please retry.');
+      setCheckoutError(message);
       setPaymentFeedback({
         type: 'error',
-        message: getErrorMessage(err, 'Razorpay test payment failed. Please retry.'),
+        message,
       });
     },
   });
+
+  const handleOpenStripeCheckout = async (order: Order) => {
+    setCheckoutError(null);
+    const pubKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '';
+    const hasRealPubKey =
+      pubKey.startsWith('pk_test_') && !pubKey.includes('placeholder') && !pubKey.includes('mock');
+
+    if (hasRealPubKey) {
+      try {
+        const { data } = await apiClient.post<{ mode: string; url?: string }>(
+          `/orders/${order.id}/stripe-session`
+        );
+        if (data.mode === 'stripe_hosted' && data.url) {
+          window.location.assign(data.url);
+          return;
+        }
+      } catch (err) {
+        setPaymentFeedback({
+          type: 'error',
+          message: getErrorMessage(err, 'Could not start Stripe Checkout session.'),
+        });
+        return;
+      }
+    }
+
+    setCheckoutOrder(order);
+  };
 
   return (
     <Layout title="Customer Dashboard">
@@ -421,8 +491,11 @@ export default function CustomerDashboard() {
                     payOrderMutation.variables?.orderId === order.id
                   }
                   isAnyPaymentPending={payOrderMutation.isPending}
-                  onPay={(orderId, simulateFailure) =>
-                    payOrderMutation.mutate({ orderId, simulateFailure })
+                  onOpenStripe={(targetOrder) => {
+                    void handleOpenStripeCheckout(targetOrder);
+                  }}
+                  onSimulateFail={(orderId) =>
+                    payOrderMutation.mutate({ orderId, simulateFailure: true })
                   }
                   onTrack={setSelectedOrderId}
                 />
@@ -431,6 +504,21 @@ export default function CustomerDashboard() {
           </div>
         </section>
       </div>
+
+      {checkoutOrder && (
+        <StripeCheckoutModal
+          order={checkoutOrder}
+          isSubmitting={payOrderMutation.isPending}
+          errorMessage={checkoutError}
+          onClose={() => {
+            setCheckoutOrder(null);
+            setCheckoutError(null);
+          }}
+          onSubmitPayment={(orderId, simulateFailure) =>
+            payOrderMutation.mutate({ orderId, simulateFailure })
+          }
+        />
+      )}
     </Layout>
   );
 }

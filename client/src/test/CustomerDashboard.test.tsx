@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -49,6 +49,7 @@ function renderDashboard() {
 
 describe('CustomerDashboard', () => {
   beforeEach(() => {
+    vi.stubEnv('VITE_STRIPE_PUBLISHABLE_KEY', 'pk_test_placeholder');
     useAuthStore.getState().setAuth('fake-jwt', {
       id: 'user-customer-1',
       name: 'Ananya Sharma',
@@ -58,6 +59,7 @@ describe('CustomerDashboard', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -70,24 +72,27 @@ describe('CustomerDashboard', () => {
     expect(screen.getByText('CREATED')).toBeInTheDocument();
   });
 
-  it('shows payment success and failure states', async () => {
+  it('shows Stripe payment failure and modal success states', async () => {
     const user = userEvent.setup();
     vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { orders: [sampleOrder] } });
     const postSpy = vi
       .spyOn(apiClient, 'post')
-      .mockRejectedValueOnce(new Error('Razorpay test payment failed'))
+      .mockRejectedValueOnce(new Error('Stripe test card declined (card_declined)'))
       .mockResolvedValueOnce({
-        data: { order: { ...sampleOrder, status: 'PAID', paymentId: 'pay_rzp_123' } },
+        data: { order: { ...sampleOrder, status: 'PAID', paymentId: 'pi_stripe_test_123' } },
       });
 
     renderDashboard();
 
     await screen.findByText('ORD-9999');
     await user.click(screen.getByRole('button', { name: /simulate fail/i }));
-    expect(await screen.findByRole('status')).toHaveTextContent(/failed/i);
+    expect(await screen.findByRole('status')).toHaveTextContent(/declined/i);
 
-    await user.click(screen.getByRole('button', { name: /pay ₹499/i }));
-    expect(await screen.findByRole('status')).toHaveTextContent(/pay_rzp_123/i);
+    await user.click(screen.getByRole('button', { name: /pay ₹499 \(stripe test\)/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^pay ₹499$/i }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/pi_stripe_test_123/i);
     expect(postSpy).toHaveBeenCalledTimes(2);
   });
 });
